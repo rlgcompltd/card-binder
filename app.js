@@ -2,6 +2,16 @@
   const STORAGE_KEY = "pokemon-card-collection-v1";
   const TCGDEX = "https://api.tcgdex.net/v2/en";
   const CARDDEX = "https://api.carddex.dev/compat/pokemontcg/v2";
+  const METAL_CARDS_API =
+    "https://bulbapedia.bulbagarden.net/w/api.php?action=parse&page=Metal_cards_(TCG)&prop=wikitext&format=json&origin=*";
+  const FALLBACK_METAL_CARDS = [
+    { name: "Charizard", localId: "4", printedTotal: 102, setName: "Base Set" },
+    { name: "Pikachu", localId: "58", printedTotal: 102, setName: "Base Set" },
+    { name: "Arceus V", localId: "122", printedTotal: 172, setName: "Brilliant Stars" },
+    { name: "Arceus VSTAR", localId: "123", printedTotal: 172, setName: "Brilliant Stars" },
+    { name: "Mew ex", localId: "205", printedTotal: 165, setName: "151" },
+    { name: "Greninja ex", localId: "106", printedTotal: 167, setName: "Twilight Masquerade" },
+  ];
 
   const els = {
     count: document.getElementById("collection-count"),
@@ -54,6 +64,7 @@
   let activeSuggestion = -1;
   const SUGGEST_MIN_CHARS = 2;
   const SUGGEST_LIMIT = 12;
+  let metalCardsPromise = null;
 
   function loadCollection() {
     try {
@@ -135,6 +146,9 @@
   }
 
   function versionLabel(variant, rarity) {
+    const size = String(variant?.size || "standard").toLowerCase();
+    if (size === "jumbo") return "Jumbo";
+
     const parts = [];
     const type = String(variant?.type || "normal").toLowerCase();
     if (type === "normal") parts.push("Regular");
@@ -144,7 +158,6 @@
 
     if (variant?.foil) parts.push(`${titleCase(variant.foil)} foil`);
     if (variant?.subtype) parts.push(titleCase(variant.subtype));
-    if (variant?.size && variant.size !== "standard") parts.push(titleCase(variant.size));
     if (Array.isArray(variant?.stamp) && variant.stamp.length) {
       parts.push(`${variant.stamp.map(titleCase).join(", ")} stamp`);
     }
@@ -152,12 +165,6 @@
     const rarityText = String(rarity || "");
     if (/metal/i.test(rarityText) && !parts.some((part) => /metal/i.test(part))) {
       parts.push("Metal");
-    } else if (
-      rarityText &&
-      !/^(common|uncommon|rare|none)$/i.test(rarityText) &&
-      type !== "normal"
-    ) {
-      parts.push(rarityText);
     }
 
     return parts.join(" · ");
@@ -283,6 +290,89 @@
 
   function collectionId(card, version) {
     return `${card.cardId || card.id}::${version?.key || "normal"}`;
+  }
+
+  function parseMetalCardName(field) {
+    const tcgId = String(field || "").match(/\{\{TCG ID\|[^|]+\|([^}|]+)\|/i);
+    if (tcgId) return tcgId[1].trim();
+    const titled = String(field || "").match(/\[\[([^|\]]+)/);
+    if (titled) {
+      return titled[1].replace(/\s*\([^)]*\)\s*$/, "").trim();
+    }
+    return String(field || "")
+      .replace(/\{\{[^}]+\}\}/g, " ")
+      .replace(/\[\[|\]\]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function parseMetalCards(wikitext) {
+    const cards = [];
+    String(wikitext || "")
+      .split("{{Setlist/nmentry|")
+      .slice(1)
+      .forEach((entry) => {
+        const number = entry.match(/^(?:\{\{exp\|([^}]+)\}\}\s*)?(\d+)\s*\/\s*(\d+)\|/);
+        if (!number) return;
+        const rest = entry.slice(number[0].length);
+        const tcgId = rest.match(/^\{\{TCG ID\|([^|]+)\|([^}|]+)\|/);
+        cards.push({
+          name: tcgId ? tcgId[2].trim() : parseMetalCardName(rest),
+          localId: number[2],
+          printedTotal: Number(number[3]),
+          setName: number[1] || (tcgId ? tcgId[1] : ""),
+        });
+      });
+    return cards.filter((card) => card.name && card.localId && card.printedTotal);
+  }
+
+  async function loadMetalCards() {
+    if (!metalCardsPromise) {
+      metalCardsPromise = (async () => {
+        try {
+          const payload = await fetchJson(METAL_CARDS_API);
+          const parsed = parseMetalCards(payload?.parse?.wikitext?.["*"] || "");
+          return parsed.length ? parsed : FALLBACK_METAL_CARDS;
+        } catch {
+          return FALLBACK_METAL_CARDS;
+        }
+      })();
+    }
+    return metalCardsPromise;
+  }
+
+  function metalNameMatches(cardName, metalName) {
+    const card = String(cardName || "").trim().toLowerCase();
+    const metal = String(metalName || "").trim().toLowerCase();
+    if (!card || !metal) return false;
+    return card === metal || card.startsWith(`${metal} `) || metal.startsWith(`${card} `);
+  }
+
+  function cardHasMetalVersion(card, metalCards) {
+    return metalCards.some((metal) => {
+      if (normalizeLocalId(card.number) !== normalizeLocalId(metal.localId)) return false;
+      if (card.printedTotal && metal.printedTotal && Number(card.printedTotal) !== Number(metal.printedTotal)) {
+        return false;
+      }
+      if (metal.setName && card.setName && !String(card.setName).toLowerCase().includes(metal.setName.toLowerCase()) &&
+          !metal.setName.toLowerCase().includes(String(card.setName).toLowerCase())) {
+        return false;
+      }
+      return metalNameMatches(card.name, metal.name);
+    });
+  }
+
+  async function withMetalVersions(cards) {
+    const metalCards = await loadMetalCards();
+    return cards.map((card) => {
+      const versions = card.versions?.length
+        ? [...card.versions]
+        : [{ key: "normal||standard|", label: "Regular" }];
+      if (cardHasMetalVersion(card, metalCards) && !versions.some((version) => /metal/i.test(version.label))) {
+        versions.push({ key: "metal", label: "Metal" });
+      }
+      return { ...card, versions };
+    });
   }
 
   async function fetchJson(url) {
@@ -559,29 +649,39 @@
   }
 
   async function enrichCard(card) {
-    if (card.versions?.length && (card.rarity || card.hp || card.attacks?.length)) return card;
+    if (card.versions?.length && (card.rarity || card.hp || card.attacks?.length)) {
+      const [withMetal] = await withMetalVersions([card]);
+      return withMetal;
+    }
     try {
       if (card.source === "carddex") {
         const detail = await fetchJson(`${CARDDEX}/cards/${encodeURIComponent(card.cardId || card.id)}`);
         const data = detail.data || detail;
-        return { ...card, ...extraFromCarddex(data) };
+        const [withMetal] = await withMetalVersions([{ ...card, ...extraFromCarddex(data) }]);
+        return withMetal;
       }
       const detail = await fetchJson(`${TCGDEX}/cards/${encodeURIComponent(card.cardId || String(card.id).split("::")[0])}`);
-      return {
-        ...card,
-        name: detail.name || card.name,
-        number: detail.localId || card.number,
-        printedTotal: detail.set?.cardCount?.official || card.printedTotal,
-        setName: detail.set?.name || card.setName,
-        imageUrl: tcgdexImage(detail.image) || card.imageUrl,
-        source: "tcgdex",
-        ...extraFromTcgdex(detail),
-      };
+      const [withMetal] = await withMetalVersions([
+        {
+          ...card,
+          name: detail.name || card.name,
+          number: detail.localId || card.number,
+          printedTotal: detail.set?.cardCount?.official || card.printedTotal,
+          setName: detail.set?.name || card.setName,
+          imageUrl: tcgdexImage(detail.image) || card.imageUrl,
+          source: "tcgdex",
+          ...extraFromTcgdex(detail),
+        },
+      ]);
+      return withMetal;
     } catch {
-      return {
-        ...card,
-        versions: card.versions?.length ? card.versions : [{ key: "normal||standard|", label: "Regular" }],
-      };
+      const [withMetal] = await withMetalVersions([
+        {
+          ...card,
+          versions: card.versions?.length ? card.versions : [{ key: "normal||standard|", label: "Regular" }],
+        },
+      ]);
+      return withMetal;
     }
   }
 
@@ -641,14 +741,14 @@
 
     try {
       const tcgdex = await lookupWithTcgdex(name, parsed);
-      if (tcgdex.length) return tcgdex;
+      if (tcgdex.length) return withMetalVersions(tcgdex);
     } catch (error) {
       errors.push(error);
     }
 
     try {
       const carddex = await lookupWithCarddex(name, parsed);
-      if (carddex.length) return carddex;
+      if (carddex.length) return withMetalVersions(carddex);
     } catch (error) {
       errors.push(error);
     }

@@ -17,10 +17,10 @@ Camera capture needs a secure context, so use localhost or HTTPS. Allow camera a
 ## Add a card
 
 - **Add with camera:** start the camera and take a picture. The app reads the name and number, searches for the card, and shows the results. Confirm this is the right card, or retake the picture.
-- **Add by name and number:** start typing a card name to see matching proposals with each card's picture, name, and number. Choose a proposal to fill the form, or enter the printed name and number yourself, for example `Pikachu` and `025/165`. After a search, choose the regular card or another version when the card data has one, including reverse holo, holo, stamped, metal, or other special versions.
+- **Add by name and number:** start typing a card name to see matching proposals with each card's picture, name, and number. Choose a proposal to fill the form, or enter the printed name and number yourself, for example `Pikachu` and `025/165`. After a search, choose every listed version, such as regular, reverse holo, holo, jumbo, stamped, or metal. Metal appears when a public source lists it, even if TCGdex and CardDex do not.
 - **Collection:** press a card to see more info, including set, number, version, rarity, and other printed details.
 
-Card data comes from public sources: [TCGdex](https://tcgdex.dev/) first, then [CardDex](https://carddex.dev/) if needed.
+Card data comes from public sources: [TCGdex](https://tcgdex.dev/) first, then [CardDex](https://carddex.dev/) if needed. Metal versions are added when [Bulbapedia's metal card list](https://bulbapedia.bulbagarden.net/wiki/Metal_cards_(TCG)) includes that printing, even if TCGdex and CardDex do not list metal.
 
 ## Camera identification limits
 
