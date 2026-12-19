@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Card Binder — Pokémon card collection</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%236f1d1b'/><rect x='8' y='5' width='16' height='22' rx='2' fill='%23f0d78c'/></svg>" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,700&family=Outfit:wght@380;500;650&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="top">
+        <div class="brand">
+          <p class="eyebrow">Pokémon card collector</p>
+          <h1>Card Binder</h1>
+          <p class="lede">
+            Add a card with the computer camera, or by the name and number printed on the card.
+            Your collection stays in this browser.
+          </p>
+        </div>
+        <p class="count" id="collection-count">0 cards</p>
+      </header>
+
+      <nav class="tabs" aria-label="Collection views">
+        <button type="button" class="tab is-active" data-view="collection" id="tab-collection">
+          Collection
+        </button>
+        <button type="button" class="tab" data-view="camera" id="tab-camera">Add with camera</button>
+        <button type="button" class="tab" data-view="lookup" id="tab-lookup">Add by name and number</button>
+      </nav>
+
+      <main>
+        <section class="panel is-active" id="view-collection" aria-labelledby="tab-collection">
+          <div class="toolbar">
+            <label class="search">
+              <span>Search collection</span>
+              <input
+                id="collection-search"
+                type="search"
+                placeholder="Name, number, or set"
+                autocomplete="off"
+              />
+            </label>
+          </div>
+          <div id="collection-empty" class="empty">
+            <h2>Your collection is empty</h2>
+            <p>Add a card with the camera, or look one up by name and number.</p>
+          </div>
+          <ul id="collection-grid" class="grid" hidden></ul>
+        </section>
+
+        <section class="panel" id="view-camera" aria-labelledby="tab-camera" hidden>
+          <div class="split">
+            <div class="stage">
+              <h2>Photograph a card</h2>
+              <p class="hint">
+                Hold the card flat, fill the frame, and keep the printed name and number readable.
+                Identification reads that text from the photo, so glare, blur, and sleeves can throw it off.
+              </p>
+              <div class="camera-frame">
+                <video id="camera-video" playsinline autoplay muted></video>
+                <canvas id="camera-canvas" hidden></canvas>
+                <img id="camera-still" alt="Captured card photo" hidden />
+                <p id="camera-status" class="camera-status">Camera is off.</p>
+              </div>
+              <div class="actions">
+                <button type="button" class="btn primary" id="camera-start">Start camera</button>
+                <button type="button" class="btn" id="camera-capture" disabled>Take picture</button>
+                <button type="button" class="btn ghost" id="camera-retake" hidden>Retake</button>
+              </div>
+            </div>
+
+            <div class="confirm" id="camera-confirm" hidden>
+              <h2>Confirm this card</h2>
+              <p class="hint" id="camera-identify-note">
+                Check the name and number, then look up the official card before saving.
+              </p>
+              <form id="camera-form">
+                <label>
+                  Name
+                  <input id="camera-name" name="name" type="text" autocomplete="off" required />
+                </label>
+                <label>
+                  Number
+                  <input
+                    id="camera-number"
+                    name="number"
+                    type="text"
+                    placeholder="025/165"
+                    autocomplete="off"
+                    required
+                  />
+                </label>
+                <button type="submit" class="btn primary" id="camera-lookup">Look up card</button>
+              </form>
+              <div id="camera-results" class="results" hidden></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="view-lookup" aria-labelledby="tab-lookup" hidden>
+          <div class="lookup-card">
+            <h2>Add by name and number</h2>
+            <p class="hint">
+              Use the name and number printed on the card, for example Pikachu and 025/165.
+              The official card image and set appear when a match is found.
+            </p>
+            <form id="lookup-form" class="lookup-form">
+              <label>
+                Name
+                <input
+                  id="lookup-name"
+                  name="name"
+                  type="text"
+                  placeholder="Pikachu"
+                  autocomplete="off"
+                  required
+                />
+              </label>
+              <label>
+                Number
+                <input
+                  id="lookup-number"
+                  name="number"
+                  type="text"
+                  placeholder="025/165"
+                  autocomplete="off"
+                  required
+                />
+              </label>
+              <button type="submit" class="btn primary">Look up card</button>
+            </form>
+            <p id="lookup-status" class="status" role="status"></p>
+            <div id="lookup-results" class="results" hidden></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast" hidden role="status"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

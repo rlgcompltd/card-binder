@@ -1,1 +1,26 @@
-# card-binder
+# Card Binder
+
+A browser app for Pokémon card collectors. Add a card with the computer camera, or by the name and number printed on the card. The collection is stored in this browser.
+
+## Run locally
+
+From the repository root:
+
+```bash
+python3 -m http.server 8765
+```
+
+Then open [http://127.0.0.1:8765](http://127.0.0.1:8765).
+
+Camera capture needs a secure context, so use localhost or HTTPS. Allow camera access when the browser asks.
+
+## Add a card
+
+- **Add with camera:** start the camera, take a picture, confirm the name and number, then save the matching card.
+- **Add by name and number:** enter the printed name and number, for example `Pikachu` and `025/165`. The official card image and set appear when a match is found.
+
+Card data comes from public sources: [TCGdex](https://tcgdex.dev/) first, then [CardDex](https://carddex.dev/) if needed.
+
+## Camera identification limits
+
+Identification reads the printed name and number from the photo with OCR. It is often unreliable when the card is angled, blurry, sleeved, or covered in glare. Pocket scans, cropped photos, and unusual promo numbers can also fail. When that happens, the app shows the photo and asks you to confirm the name and number before saving.
