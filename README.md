@@ -16,11 +16,12 @@ Camera capture needs a secure context, so use localhost or HTTPS. Allow camera a
 
 ## Add a card
 
-- **Add with camera:** start the camera, take a picture, confirm the name and number, then save the matching card.
-- **Add by name and number:** start typing a card name to see matching proposals with each card's picture, name, and number. Choose a proposal to fill the form, or enter the printed name and number yourself, for example `Pikachu` and `025/165`. The official card image and set appear when a match is found.
+- **Add with camera:** start the camera and take a picture. The app reads the name and number, searches for the card, and shows the results. Confirm this is the right card, or retake the picture.
+- **Add by name and number:** start typing a card name to see matching proposals with each card's picture, name, and number. Choose a proposal to fill the form, or enter the printed name and number yourself, for example `Pikachu` and `025/165`. After a search, choose the regular card or another version when the card data has one, including reverse holo, holo, stamped, metal, or other special versions.
+- **Collection:** press a card to see more info, including set, number, version, rarity, and other printed details.
 
 Card data comes from public sources: [TCGdex](https://tcgdex.dev/) first, then [CardDex](https://carddex.dev/) if needed.
 
 ## Camera identification limits
 
-Identification reads the printed name and number from the photo with OCR. It is often unreliable when the card is angled, blurry, sleeved, or covered in glare. Pocket scans, cropped photos, and unusual promo numbers can also fail. When that happens, the app shows the photo and asks you to confirm the name and number before saving.
+Identification reads the printed name and number from the photo with OCR. It is often unreliable when the card is angled, blurry, sleeved, or covered in glare. Pocket scans, cropped photos, and unusual promo numbers can also fail. When that happens, the app shows the photo and asks you to correct the name and number, search again, or retake the picture.

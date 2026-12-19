@@ -53,6 +53,17 @@
             <p>Add a card with the camera, or look one up by name and number.</p>
           </div>
           <ul id="collection-grid" class="grid" hidden></ul>
+          <div id="card-detail" class="detail-overlay" hidden>
+            <div class="detail-card" role="dialog" aria-modal="true" aria-labelledby="detail-name">
+              <button type="button" class="btn ghost detail-close" id="detail-close">Close</button>
+              <img id="detail-image" alt="" />
+              <div class="detail-body">
+                <h2 id="detail-name"></h2>
+                <p id="detail-status" class="status" role="status"></p>
+                <dl id="detail-fields" class="detail-fields"></dl>
+              </div>
+            </div>
+          </div>
         </section>
 
         <section class="panel" id="view-camera" aria-labelledby="tab-camera" hidden>
@@ -61,7 +72,7 @@
               <h2>Photograph a card</h2>
               <p class="hint">
                 Hold the card flat, fill the frame, and keep the printed name and number readable.
-                Identification reads that text from the photo, so glare, blur, and sleeves can throw it off.
+                After the picture, the app reads the name and number, searches for the card, and asks you to confirm it or retake.
               </p>
               <div class="camera-frame">
                 <video id="camera-video" playsinline autoplay muted></video>
@@ -79,7 +90,7 @@
             <div class="confirm" id="camera-confirm" hidden>
               <h2>Confirm this card</h2>
               <p class="hint" id="camera-identify-note">
-                Check the name and number, then look up the official card before saving.
+                The photo is read automatically. Confirm this is the right card, or retake the picture.
               </p>
               <form id="camera-form">
                 <label>
@@ -97,7 +108,7 @@
                     required
                   />
                 </label>
-                <button type="submit" class="btn primary" id="camera-lookup">Look up card</button>
+                <button type="submit" class="btn primary" id="camera-lookup">Search again</button>
               </form>
               <div id="camera-results" class="results" hidden></div>
             </div>
