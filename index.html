@@ -108,11 +108,12 @@
           <div class="lookup-card">
             <h2>Add by name and number</h2>
             <p class="hint">
-              Use the name and number printed on the card, for example Pikachu and 025/165.
-              The official card image and set appear when a match is found.
+              Start typing a card name to see matching cards with pictures and numbers.
+              Choose a proposal to fill the name and number, or enter them yourself, for example
+              Pikachu and 025/165.
             </p>
             <form id="lookup-form" class="lookup-form">
-              <label>
+              <label class="name-field">
                 Name
                 <input
                   id="lookup-name"
@@ -120,6 +121,10 @@
                   type="text"
                   placeholder="Pikachu"
                   autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="lookup-suggestions"
                   required
                 />
               </label>
@@ -136,6 +141,10 @@
               </label>
               <button type="submit" class="btn primary">Look up card</button>
             </form>
+            <div id="lookup-suggestions" class="suggestions" hidden>
+              <p id="lookup-suggest-status" class="status" role="status"></p>
+              <ul id="lookup-suggest-list" class="suggest-list" role="listbox" aria-label="Matching cards"></ul>
+            </div>
             <p id="lookup-status" class="status" role="status"></p>
             <div id="lookup-results" class="results" hidden></div>
           </div>

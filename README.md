@@ -17,7 +17,7 @@ Camera capture needs a secure context, so use localhost or HTTPS. Allow camera a
 ## Add a card
 
 - **Add with camera:** start the camera, take a picture, confirm the name and number, then save the matching card.
-- **Add by name and number:** enter the printed name and number, for example `Pikachu` and `025/165`. The official card image and set appear when a match is found.
+- **Add by name and number:** start typing a card name to see matching proposals with each card's picture, name, and number. Choose a proposal to fill the form, or enter the printed name and number yourself, for example `Pikachu` and `025/165`. The official card image and set appear when a match is found.
 
 Card data comes from public sources: [TCGdex](https://tcgdex.dev/) first, then [CardDex](https://carddex.dev/) if needed.
 

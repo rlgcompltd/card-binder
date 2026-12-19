@@ -325,6 +325,64 @@ input:focus {
   padding: 20px;
 }
 
+.suggestions {
+  margin: 4px 0 12px;
+}
+
+.suggest-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.suggest-tile {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.suggest-tile:hover,
+.suggest-tile.is-active,
+.suggest-tile:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.suggest-tile img,
+.suggest-placeholder {
+  display: block;
+  width: 64px;
+  aspect-ratio: 63 / 88;
+  object-fit: contain;
+  background: #efe2c8;
+  border-radius: 6px;
+}
+
+.suggest-meta h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.suggest-meta p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
 .results {
   margin-top: 16px;
 }
@@ -369,9 +427,15 @@ input:focus {
   .top,
   .split,
   .lookup-form,
-  .result-tile {
+  .result-tile,
+  .suggest-tile {
     grid-template-columns: 1fr;
     display: grid;
+  }
+
+  .suggest-tile img,
+  .suggest-placeholder {
+    width: 92px;
   }
 
   .top {

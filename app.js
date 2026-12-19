@@ -32,6 +32,9 @@
     lookupNumber: document.getElementById("lookup-number"),
     lookupStatus: document.getElementById("lookup-status"),
     lookupResults: document.getElementById("lookup-results"),
+    lookupSuggestions: document.getElementById("lookup-suggestions"),
+    lookupSuggestStatus: document.getElementById("lookup-suggest-status"),
+    lookupSuggestList: document.getElementById("lookup-suggest-list"),
     toast: document.getElementById("toast"),
   };
 
@@ -39,6 +42,12 @@
   let mediaStream = null;
   let capturedPhoto = "";
   let toastTimer = 0;
+  let suggestTimer = 0;
+  let suggestRequest = 0;
+  let suggestions = [];
+  let activeSuggestion = -1;
+  const SUGGEST_MIN_CHARS = 2;
+  const SUGGEST_LIMIT = 12;
 
   function loadCollection() {
     try {
@@ -73,6 +82,7 @@
       panel.hidden = !active;
     });
     if (name !== "camera") stopCamera();
+    if (name !== "lookup") hideSuggestions();
   }
 
   function normalizeLocalId(value) {
@@ -194,6 +204,231 @@
       if (bySetSize.length) return bySetSize;
     }
     return mapped;
+  }
+
+  function suggestionNumber(card) {
+    if (card.printedTotal) return `${card.number}/${card.printedTotal}`;
+    return card.number;
+  }
+
+  function rankSuggestions(cards, query) {
+    const q = query.trim().toLowerCase();
+    return [...cards].sort((a, b) => {
+      const aName = String(a.name || "").toLowerCase();
+      const bName = String(b.name || "").toLowerCase();
+      const aStarts = aName.startsWith(q) ? 0 : 1;
+      const bStarts = bName.startsWith(q) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      const aImage = a.imageUrl ? 0 : 1;
+      const bImage = b.imageUrl ? 0 : 1;
+      if (aImage !== bImage) return aImage - bImage;
+      return aName.localeCompare(bName) || String(a.number).localeCompare(String(b.number));
+    });
+  }
+
+  async function suggestWithTcgdex(query) {
+    const list = await fetchJson(`${TCGDEX}/cards?name=${encodeURIComponent(query)}`);
+    if (!Array.isArray(list)) return [];
+
+    const q = query.trim().toLowerCase();
+    const matched = list.filter((card) => String(card.name || "").toLowerCase().includes(q));
+    const ranked = rankSuggestions(
+      matched.map((card) => ({
+        id: card.id,
+        name: card.name,
+        number: card.localId,
+        printedTotal: null,
+        setName: "",
+        setId: "",
+        imageUrl: tcgdexImage(card.image),
+        source: "tcgdex",
+      })),
+      query
+    );
+
+    const withImages = ranked.filter((card) => card.imageUrl);
+    const picked = (withImages.length ? withImages : ranked).slice(0, SUGGEST_LIMIT);
+
+    return Promise.all(
+      picked.map(async (card) => {
+        try {
+          const detail = await fetchJson(`${TCGDEX}/cards/${encodeURIComponent(card.id)}`);
+          return {
+            ...card,
+            name: detail.name || card.name,
+            number: detail.localId || card.number,
+            printedTotal: detail.set?.cardCount?.official || null,
+            setName: detail.set?.name || "",
+            setId: detail.set?.id || "",
+            imageUrl: tcgdexImage(detail.image) || card.imageUrl,
+          };
+        } catch {
+          return card;
+        }
+      })
+    );
+  }
+
+  async function suggestWithCarddex(query) {
+    const safe = query.replace(/"/g, "").trim();
+    const payload = await fetchJson(
+      `${CARDDEX}/cards?q=${encodeURIComponent(`name:${safe}*`)}&pageSize=${SUGGEST_LIMIT}`
+    );
+    const rows = Array.isArray(payload.data) ? payload.data : [];
+    const q = safe.toLowerCase();
+    return rankSuggestions(
+      rows
+        .filter((card) => String(card.name || "").toLowerCase().includes(q))
+        .map((card) => ({
+          id: card.id,
+          name: card.name,
+          number: card.number,
+          printedTotal: card.set?.printedTotal || null,
+          setName: card.set?.name || "",
+          setId: card.set?.id || "",
+          imageUrl: card.images?.small || card.images?.large || "",
+          source: "carddex",
+        })),
+      query
+    ).slice(0, SUGGEST_LIMIT);
+  }
+
+  async function suggestCards(query) {
+    const errors = [];
+    try {
+      const tcgdex = await suggestWithTcgdex(query);
+      if (tcgdex.length) return tcgdex;
+    } catch (error) {
+      errors.push(error);
+    }
+
+    try {
+      const carddex = await suggestWithCarddex(query);
+      if (carddex.length) return carddex;
+    } catch (error) {
+      errors.push(error);
+    }
+
+    if (errors.length === 2) {
+      throw new Error("Card suggestions are unavailable right now. Try again in a moment.");
+    }
+    return [];
+  }
+
+  function hideSuggestions() {
+    suggestions = [];
+    activeSuggestion = -1;
+    els.lookupSuggestions.hidden = true;
+    els.lookupSuggestList.innerHTML = "";
+    els.lookupSuggestStatus.textContent = "";
+    els.lookupName.setAttribute("aria-expanded", "false");
+    els.lookupName.removeAttribute("aria-activedescendant");
+  }
+
+  function setActiveSuggestion(index) {
+    const tiles = [...els.lookupSuggestList.querySelectorAll(".suggest-tile")];
+    if (!tiles.length) {
+      activeSuggestion = -1;
+      els.lookupName.removeAttribute("aria-activedescendant");
+      return;
+    }
+
+    activeSuggestion = (index + tiles.length) % tiles.length;
+    tiles.forEach((tile, i) => {
+      const active = i === activeSuggestion;
+      tile.classList.toggle("is-active", active);
+      tile.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const current = tiles[activeSuggestion];
+    els.lookupName.setAttribute("aria-activedescendant", current.id);
+    current.scrollIntoView({ block: "nearest" });
+  }
+
+  function renderSuggestions(cards, query) {
+    suggestions = cards;
+    activeSuggestion = -1;
+    els.lookupSuggestions.hidden = false;
+    els.lookupName.setAttribute("aria-expanded", "true");
+    els.lookupSuggestList.innerHTML = "";
+    els.lookupName.removeAttribute("aria-activedescendant");
+
+    if (!cards.length) {
+      els.lookupSuggestStatus.textContent = `No cards match “${query}”.`;
+      els.lookupSuggestStatus.className = "status";
+      return;
+    }
+
+    els.lookupSuggestStatus.textContent = `${cards.length} matching ${
+      cards.length === 1 ? "card" : "cards"
+    }. Choose one to fill the name and number.`;
+    els.lookupSuggestStatus.className = "status is-ok";
+
+    cards.forEach((card, index) => {
+      const item = document.createElement("li");
+      item.setAttribute("role", "presentation");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "suggest-tile";
+      button.id = `lookup-suggest-${index}`;
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", "false");
+      const image = card.imageUrl
+        ? `<img src="${escapeAttr(card.imageUrl)}" alt="${escapeAttr(card.name)} card" />`
+        : `<span class="suggest-placeholder" aria-hidden="true"></span>`;
+      button.innerHTML = `
+        ${image}
+        <div class="suggest-meta">
+          <h3>${escapeHtml(card.name)}</h3>
+          <p>Number ${escapeHtml(suggestionNumber(card))}</p>
+        </div>
+      `;
+      button.addEventListener("click", () => chooseSuggestion(card));
+      item.appendChild(button);
+      els.lookupSuggestList.appendChild(item);
+    });
+  }
+
+  function chooseSuggestion(card) {
+    const number = suggestionNumber(card);
+    els.lookupName.value = card.name;
+    els.lookupNumber.value = number;
+    hideSuggestions();
+    els.lookupStatus.textContent = `${card.name} ${number} selected. Add it to the collection, or look up again.`;
+    els.lookupStatus.className = "status is-ok";
+    renderResults(els.lookupResults, [card]);
+  }
+
+  async function updateSuggestions() {
+    const query = els.lookupName.value.trim();
+    if (query.length < SUGGEST_MIN_CHARS) {
+      hideSuggestions();
+      return;
+    }
+
+    const requestId = ++suggestRequest;
+    els.lookupSuggestions.hidden = false;
+    els.lookupName.setAttribute("aria-expanded", "true");
+    els.lookupSuggestStatus.textContent = "Looking up matching cards…";
+    els.lookupSuggestStatus.className = "status";
+    els.lookupSuggestList.innerHTML = "";
+
+    try {
+      const cards = await suggestCards(query);
+      if (requestId !== suggestRequest) return;
+      if (els.lookupName.value.trim() !== query) return;
+      renderSuggestions(cards, query);
+    } catch (error) {
+      if (requestId !== suggestRequest) return;
+      els.lookupSuggestions.hidden = false;
+      els.lookupSuggestList.innerHTML = "";
+      els.lookupSuggestStatus.textContent = error.message || "Card suggestions failed.";
+      els.lookupSuggestStatus.className = "status is-error";
+    }
+  }
+
+  function scheduleSuggestions() {
+    clearTimeout(suggestTimer);
+    suggestTimer = window.setTimeout(updateSuggestions, 220);
   }
 
   async function lookupCards(name, numberInput) {
@@ -594,7 +829,34 @@
 
   els.lookupForm.addEventListener("submit", (event) => {
     event.preventDefault();
+    hideSuggestions();
     runLookup(els.lookupName.value, els.lookupNumber.value, els.lookupStatus, els.lookupResults);
+  });
+
+  els.lookupName.addEventListener("input", scheduleSuggestions);
+
+  els.lookupName.addEventListener("keydown", (event) => {
+    if (els.lookupSuggestions.hidden) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveSuggestion(activeSuggestion + 1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveSuggestion(activeSuggestion <= 0 ? suggestions.length - 1 : activeSuggestion - 1);
+    } else if (event.key === "Enter" && activeSuggestion >= 0 && suggestions[activeSuggestion]) {
+      event.preventDefault();
+      chooseSuggestion(suggestions[activeSuggestion]);
+    } else if (event.key === "Escape") {
+      hideSuggestions();
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    if (els.lookupSuggestions.hidden) return;
+    if (event.target.closest("#view-lookup .name-field") || event.target.closest("#lookup-suggestions")) {
+      return;
+    }
+    hideSuggestions();
   });
 
   els.cameraForm.addEventListener("submit", (event) => {
