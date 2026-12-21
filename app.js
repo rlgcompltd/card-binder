@@ -2,6 +2,16 @@
   const STORAGE_KEY = "pokemon-card-collection-v1";
   const TCGDEX = "https://api.tcgdex.net/v2/en";
   const CARDDEX = "https://api.carddex.dev/compat/pokemontcg/v2";
+  const METAL_CARDS_API =
+    "https://bulbapedia.bulbagarden.net/w/api.php?action=parse&page=Metal_cards_(TCG)&prop=wikitext&format=json&origin=*";
+  const FALLBACK_METAL_CARDS = [
+    { name: "Charizard", localId: "4", printedTotal: 102, setName: "Base Set" },
+    { name: "Pikachu", localId: "58", printedTotal: 102, setName: "Base Set" },
+    { name: "Arceus V", localId: "122", printedTotal: 172, setName: "Brilliant Stars" },
+    { name: "Arceus VSTAR", localId: "123", printedTotal: 172, setName: "Brilliant Stars" },
+    { name: "Mew ex", localId: "205", printedTotal: 165, setName: "151" },
+    { name: "Greninja ex", localId: "106", printedTotal: 167, setName: "Twilight Masquerade" },
+  ];
 
   const els = {
     count: document.getElementById("collection-count"),
@@ -32,6 +42,15 @@
     lookupNumber: document.getElementById("lookup-number"),
     lookupStatus: document.getElementById("lookup-status"),
     lookupResults: document.getElementById("lookup-results"),
+    lookupSuggestions: document.getElementById("lookup-suggestions"),
+    lookupSuggestStatus: document.getElementById("lookup-suggest-status"),
+    lookupSuggestList: document.getElementById("lookup-suggest-list"),
+    detail: document.getElementById("card-detail"),
+    detailClose: document.getElementById("detail-close"),
+    detailImage: document.getElementById("detail-image"),
+    detailName: document.getElementById("detail-name"),
+    detailStatus: document.getElementById("detail-status"),
+    detailFields: document.getElementById("detail-fields"),
     toast: document.getElementById("toast"),
   };
 
@@ -39,6 +58,13 @@
   let mediaStream = null;
   let capturedPhoto = "";
   let toastTimer = 0;
+  let suggestTimer = 0;
+  let suggestRequest = 0;
+  let suggestions = [];
+  let activeSuggestion = -1;
+  const SUGGEST_MIN_CHARS = 2;
+  const SUGGEST_LIMIT = 12;
+  let metalCardsPromise = null;
 
   function loadCollection() {
     try {
@@ -73,6 +99,8 @@
       panel.hidden = !active;
     });
     if (name !== "camera") stopCamera();
+    if (name !== "lookup") hideSuggestions();
+    if (name !== "collection") closeCardDetail();
   }
 
   function normalizeLocalId(value) {
@@ -111,6 +139,242 @@
     return image.endsWith(".webp") || image.endsWith(".png") ? image : `${image}/high.webp`;
   }
 
+  function titleCase(value) {
+    return String(value || "")
+      .replace(/[-_]+/g, " ")
+      .replace(/\b\w/g, (letter) => letter.toUpperCase());
+  }
+
+  function versionLabel(variant, rarity) {
+    const size = String(variant?.size || "standard").toLowerCase();
+    if (size === "jumbo") return "Jumbo";
+
+    const parts = [];
+    const type = String(variant?.type || "normal").toLowerCase();
+    if (type === "normal") parts.push("Regular");
+    else if (type === "reverse") parts.push("Reverse holo");
+    else if (type === "holo") parts.push("Holo");
+    else parts.push(titleCase(type));
+
+    if (variant?.foil) parts.push(`${titleCase(variant.foil)} foil`);
+    if (variant?.subtype) parts.push(titleCase(variant.subtype));
+    if (Array.isArray(variant?.stamp) && variant.stamp.length) {
+      parts.push(`${variant.stamp.map(titleCase).join(", ")} stamp`);
+    }
+
+    const rarityText = String(rarity || "");
+    if (/metal/i.test(rarityText) && !parts.some((part) => /metal/i.test(part))) {
+      parts.push("Metal");
+    }
+
+    return parts.join(" · ");
+  }
+
+  function versionKey(variant) {
+    return [
+      variant?.type || "normal",
+      variant?.foil || "",
+      variant?.subtype || "",
+      variant?.size || "standard",
+      Array.isArray(variant?.stamp) ? variant.stamp.join("+") : "",
+    ].join("|");
+  }
+
+  function versionsFromTcgdex(detail) {
+    const rarity = detail?.rarity || "";
+    const detailed = Array.isArray(detail?.variants_detailed) ? detail.variants_detailed : [];
+    const versions = detailed.map((variant) => ({
+      key: versionKey(variant),
+      label: versionLabel(variant, rarity),
+    }));
+
+    if (!versions.length && detail?.variants) {
+      Object.entries(detail.variants).forEach(([type, present]) => {
+        if (!present || type === "wPromo") return;
+        const variant = { type: type === "firstEdition" ? "first-edition" : type };
+        versions.push({
+          key: versionKey(variant),
+          label: versionLabel(variant, rarity),
+        });
+      });
+    }
+
+    if (/metal/i.test(rarity) && !versions.some((version) => /metal/i.test(version.label))) {
+      versions.push({ key: "metal", label: "Metal" });
+    }
+
+    if (!versions.length) {
+      versions.push({ key: "normal||standard|", label: /metal/i.test(rarity) ? "Metal" : "Regular" });
+    }
+
+    const seen = new Set();
+    return versions.filter((version) => {
+      if (seen.has(version.key)) return false;
+      seen.add(version.key);
+      return true;
+    });
+  }
+
+  function versionsFromCarddex(card) {
+    const prices = card?.tcgplayer?.prices || {};
+    const labels = {
+      normal: "Regular",
+      holofoil: "Holo",
+      reverseHolofoil: "Reverse holo",
+      "1stEditionNormal": "Regular · First edition",
+      "1stEditionHolofoil": "Holo · First edition",
+      unlimited: "Regular · Unlimited",
+      unlimitedHolofoil: "Holo · Unlimited",
+    };
+    const versions = Object.keys(prices).map((key) => ({
+      key,
+      label: labels[key] || titleCase(key),
+    }));
+    const rarity = card?.rarity || "";
+    if (/metal/i.test(rarity) && !versions.some((version) => /metal/i.test(version.label))) {
+      versions.push({ key: "metal", label: "Metal" });
+    }
+    if (!versions.length) {
+      versions.push({ key: "normal", label: /metal/i.test(rarity) ? "Metal" : "Regular" });
+    }
+    return versions;
+  }
+
+  function extraFromTcgdex(detail) {
+    return {
+      rarity: detail?.rarity && detail.rarity !== "None" ? detail.rarity : "",
+      hp: detail?.hp || "",
+      types: Array.isArray(detail?.types) ? detail.types : [],
+      illustrator: detail?.illustrator || "",
+      category: detail?.category || "",
+      stage: detail?.stage || "",
+      retreat: detail?.retreat ?? "",
+      description: detail?.description || "",
+      attacks: Array.isArray(detail?.attacks)
+        ? detail.attacks.map((attack) => ({
+            name: attack.name || "",
+            damage: attack.damage || "",
+            effect: attack.effect || "",
+          }))
+        : [],
+      weaknesses: Array.isArray(detail?.weaknesses)
+        ? detail.weaknesses.map((item) => `${item.type || ""} ${item.value || ""}`.trim())
+        : [],
+      versions: versionsFromTcgdex(detail),
+    };
+  }
+
+  function extraFromCarddex(card) {
+    return {
+      rarity: card?.rarity || "",
+      hp: card?.hp || "",
+      types: Array.isArray(card?.types) ? card.types : [],
+      illustrator: card?.artist || "",
+      category: card?.supertype || "",
+      stage: Array.isArray(card?.subtypes) ? card.subtypes.join(", ") : "",
+      retreat: card?.convertedRetreatCost ?? "",
+      description: card?.flavorText || "",
+      attacks: Array.isArray(card?.attacks)
+        ? card.attacks.map((attack) => ({
+            name: attack.name || "",
+            damage: attack.damage || "",
+            effect: attack.text || "",
+          }))
+        : [],
+      weaknesses: Array.isArray(card?.weaknesses)
+        ? card.weaknesses.map((item) => `${item.type || ""} ${item.value || ""}`.trim())
+        : [],
+      versions: versionsFromCarddex(card),
+    };
+  }
+
+  function collectionId(card, version) {
+    return `${card.cardId || card.id}::${version?.key || "normal"}`;
+  }
+
+  function parseMetalCardName(field) {
+    const tcgId = String(field || "").match(/\{\{TCG ID\|[^|]+\|([^}|]+)\|/i);
+    if (tcgId) return tcgId[1].trim();
+    const titled = String(field || "").match(/\[\[([^|\]]+)/);
+    if (titled) {
+      return titled[1].replace(/\s*\([^)]*\)\s*$/, "").trim();
+    }
+    return String(field || "")
+      .replace(/\{\{[^}]+\}\}/g, " ")
+      .replace(/\[\[|\]\]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function parseMetalCards(wikitext) {
+    const cards = [];
+    String(wikitext || "")
+      .split("{{Setlist/nmentry|")
+      .slice(1)
+      .forEach((entry) => {
+        const number = entry.match(/^(?:\{\{exp\|([^}]+)\}\}\s*)?(\d+)\s*\/\s*(\d+)\|/);
+        if (!number) return;
+        const rest = entry.slice(number[0].length);
+        const tcgId = rest.match(/^\{\{TCG ID\|([^|]+)\|([^}|]+)\|/);
+        cards.push({
+          name: tcgId ? tcgId[2].trim() : parseMetalCardName(rest),
+          localId: number[2],
+          printedTotal: Number(number[3]),
+          setName: number[1] || (tcgId ? tcgId[1] : ""),
+        });
+      });
+    return cards.filter((card) => card.name && card.localId && card.printedTotal);
+  }
+
+  async function loadMetalCards() {
+    if (!metalCardsPromise) {
+      metalCardsPromise = (async () => {
+        try {
+          const payload = await fetchJson(METAL_CARDS_API);
+          const parsed = parseMetalCards(payload?.parse?.wikitext?.["*"] || "");
+          return parsed.length ? parsed : FALLBACK_METAL_CARDS;
+        } catch {
+          return FALLBACK_METAL_CARDS;
+        }
+      })();
+    }
+    return metalCardsPromise;
+  }
+
+  function metalNameMatches(cardName, metalName) {
+    const card = String(cardName || "").trim().toLowerCase();
+    const metal = String(metalName || "").trim().toLowerCase();
+    if (!card || !metal) return false;
+    return card === metal || card.startsWith(`${metal} `) || metal.startsWith(`${card} `);
+  }
+
+  function cardHasMetalVersion(card, metalCards) {
+    return metalCards.some((metal) => {
+      if (normalizeLocalId(card.number) !== normalizeLocalId(metal.localId)) return false;
+      if (card.printedTotal && metal.printedTotal && Number(card.printedTotal) !== Number(metal.printedTotal)) {
+        return false;
+      }
+      if (metal.setName && card.setName && !String(card.setName).toLowerCase().includes(metal.setName.toLowerCase()) &&
+          !metal.setName.toLowerCase().includes(String(card.setName).toLowerCase())) {
+        return false;
+      }
+      return metalNameMatches(card.name, metal.name);
+    });
+  }
+
+  async function withMetalVersions(cards) {
+    const metalCards = await loadMetalCards();
+    return cards.map((card) => {
+      const versions = card.versions?.length
+        ? [...card.versions]
+        : [{ key: "normal||standard|", label: "Regular" }];
+      if (cardHasMetalVersion(card, metalCards) && !versions.some((version) => /metal/i.test(version.label))) {
+        versions.push({ key: "metal", label: "Metal" });
+      }
+      return { ...card, versions };
+    });
+  }
+
   async function fetchJson(url) {
     const response = await fetch(url);
     if (!response.ok) {
@@ -135,6 +399,7 @@
           const detail = await fetchJson(`${TCGDEX}/cards/${encodeURIComponent(card.id)}`);
           return {
             id: detail.id,
+            cardId: detail.id,
             name: detail.name,
             number: detail.localId || card.localId,
             printedTotal: detail.set?.cardCount?.official || null,
@@ -142,10 +407,12 @@
             setId: detail.set?.id || "",
             imageUrl: tcgdexImage(detail.image || card.image),
             source: "tcgdex",
+            ...extraFromTcgdex(detail),
           };
         } catch {
           return {
             id: card.id,
+            cardId: card.id,
             name: card.name,
             number: card.localId,
             printedTotal: null,
@@ -153,6 +420,7 @@
             setId: "",
             imageUrl: tcgdexImage(card.image),
             source: "tcgdex",
+            versions: [{ key: "normal||standard|", label: "Regular" }],
           };
         }
       })
@@ -180,6 +448,7 @@
       )
       .map((card) => ({
         id: card.id,
+        cardId: card.id,
         name: card.name,
         number: card.number,
         printedTotal: card.set?.printedTotal || null,
@@ -187,6 +456,7 @@
         setId: card.set?.id || "",
         imageUrl: card.images?.large || card.images?.small || "",
         source: "carddex",
+        ...extraFromCarddex(card),
       }));
 
     if (parsed.printedTotal) {
@@ -196,20 +466,289 @@
     return mapped;
   }
 
-  async function lookupCards(name, numberInput) {
-    const parsed = parsePrintedNumber(numberInput);
-    const errors = [];
+  function suggestionNumber(card) {
+    if (card.printedTotal) return `${card.number}/${card.printedTotal}`;
+    return card.number;
+  }
 
+  function rankSuggestions(cards, query) {
+    const q = query.trim().toLowerCase();
+    return [...cards].sort((a, b) => {
+      const aName = String(a.name || "").toLowerCase();
+      const bName = String(b.name || "").toLowerCase();
+      const aStarts = aName.startsWith(q) ? 0 : 1;
+      const bStarts = bName.startsWith(q) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      const aImage = a.imageUrl ? 0 : 1;
+      const bImage = b.imageUrl ? 0 : 1;
+      if (aImage !== bImage) return aImage - bImage;
+      return aName.localeCompare(bName) || String(a.number).localeCompare(String(b.number));
+    });
+  }
+
+  async function suggestWithTcgdex(query) {
+    const list = await fetchJson(`${TCGDEX}/cards?name=${encodeURIComponent(query)}`);
+    if (!Array.isArray(list)) return [];
+
+    const q = query.trim().toLowerCase();
+    const matched = list.filter((card) => String(card.name || "").toLowerCase().includes(q));
+    const ranked = rankSuggestions(
+      matched.map((card) => ({
+        id: card.id,
+        name: card.name,
+        number: card.localId,
+        printedTotal: null,
+        setName: "",
+        setId: "",
+        imageUrl: tcgdexImage(card.image),
+        source: "tcgdex",
+      })),
+      query
+    );
+
+    const withImages = ranked.filter((card) => card.imageUrl);
+    const picked = (withImages.length ? withImages : ranked).slice(0, SUGGEST_LIMIT);
+
+    return Promise.all(
+      picked.map(async (card) => {
+        try {
+          const detail = await fetchJson(`${TCGDEX}/cards/${encodeURIComponent(card.id)}`);
+          return {
+            ...card,
+            name: detail.name || card.name,
+            number: detail.localId || card.number,
+            printedTotal: detail.set?.cardCount?.official || null,
+            setName: detail.set?.name || "",
+            setId: detail.set?.id || "",
+            imageUrl: tcgdexImage(detail.image) || card.imageUrl,
+          };
+        } catch {
+          return card;
+        }
+      })
+    );
+  }
+
+  async function suggestWithCarddex(query) {
+    const safe = query.replace(/"/g, "").trim();
+    const payload = await fetchJson(
+      `${CARDDEX}/cards?q=${encodeURIComponent(`name:${safe}*`)}&pageSize=${SUGGEST_LIMIT}`
+    );
+    const rows = Array.isArray(payload.data) ? payload.data : [];
+    const q = safe.toLowerCase();
+    return rankSuggestions(
+      rows
+        .filter((card) => String(card.name || "").toLowerCase().includes(q))
+        .map((card) => ({
+          id: card.id,
+          name: card.name,
+          number: card.number,
+          printedTotal: card.set?.printedTotal || null,
+          setName: card.set?.name || "",
+          setId: card.set?.id || "",
+          imageUrl: card.images?.small || card.images?.large || "",
+          source: "carddex",
+        })),
+      query
+    ).slice(0, SUGGEST_LIMIT);
+  }
+
+  async function suggestCards(query) {
+    const errors = [];
     try {
-      const tcgdex = await lookupWithTcgdex(name, parsed);
+      const tcgdex = await suggestWithTcgdex(query);
       if (tcgdex.length) return tcgdex;
     } catch (error) {
       errors.push(error);
     }
 
     try {
-      const carddex = await lookupWithCarddex(name, parsed);
+      const carddex = await suggestWithCarddex(query);
       if (carddex.length) return carddex;
+    } catch (error) {
+      errors.push(error);
+    }
+
+    if (errors.length === 2) {
+      throw new Error("Card suggestions are unavailable right now. Try again in a moment.");
+    }
+    return [];
+  }
+
+  function hideSuggestions() {
+    suggestions = [];
+    activeSuggestion = -1;
+    els.lookupSuggestions.hidden = true;
+    els.lookupSuggestList.innerHTML = "";
+    els.lookupSuggestStatus.textContent = "";
+    els.lookupName.setAttribute("aria-expanded", "false");
+    els.lookupName.removeAttribute("aria-activedescendant");
+  }
+
+  function setActiveSuggestion(index) {
+    const tiles = [...els.lookupSuggestList.querySelectorAll(".suggest-tile")];
+    if (!tiles.length) {
+      activeSuggestion = -1;
+      els.lookupName.removeAttribute("aria-activedescendant");
+      return;
+    }
+
+    activeSuggestion = (index + tiles.length) % tiles.length;
+    tiles.forEach((tile, i) => {
+      const active = i === activeSuggestion;
+      tile.classList.toggle("is-active", active);
+      tile.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const current = tiles[activeSuggestion];
+    els.lookupName.setAttribute("aria-activedescendant", current.id);
+    current.scrollIntoView({ block: "nearest" });
+  }
+
+  function renderSuggestions(cards, query) {
+    suggestions = cards;
+    activeSuggestion = -1;
+    els.lookupSuggestions.hidden = false;
+    els.lookupName.setAttribute("aria-expanded", "true");
+    els.lookupSuggestList.innerHTML = "";
+    els.lookupName.removeAttribute("aria-activedescendant");
+
+    if (!cards.length) {
+      els.lookupSuggestStatus.textContent = `No cards match “${query}”.`;
+      els.lookupSuggestStatus.className = "status";
+      return;
+    }
+
+    els.lookupSuggestStatus.textContent = `${cards.length} matching ${
+      cards.length === 1 ? "card" : "cards"
+    }. Choose one to fill the name and number.`;
+    els.lookupSuggestStatus.className = "status is-ok";
+
+    cards.forEach((card, index) => {
+      const item = document.createElement("li");
+      item.setAttribute("role", "presentation");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "suggest-tile";
+      button.id = `lookup-suggest-${index}`;
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", "false");
+      const image = card.imageUrl
+        ? `<img src="${escapeAttr(card.imageUrl)}" alt="${escapeAttr(card.name)} card" />`
+        : `<span class="suggest-placeholder" aria-hidden="true"></span>`;
+      button.innerHTML = `
+        ${image}
+        <div class="suggest-meta">
+          <h3>${escapeHtml(card.name)}</h3>
+          <p>Number ${escapeHtml(suggestionNumber(card))}</p>
+        </div>
+      `;
+      button.addEventListener("click", () => chooseSuggestion(card));
+      item.appendChild(button);
+      els.lookupSuggestList.appendChild(item);
+    });
+  }
+
+  async function enrichCard(card) {
+    if (card.versions?.length && (card.rarity || card.hp || card.attacks?.length)) {
+      const [withMetal] = await withMetalVersions([card]);
+      return withMetal;
+    }
+    try {
+      if (card.source === "carddex") {
+        const detail = await fetchJson(`${CARDDEX}/cards/${encodeURIComponent(card.cardId || card.id)}`);
+        const data = detail.data || detail;
+        const [withMetal] = await withMetalVersions([{ ...card, ...extraFromCarddex(data) }]);
+        return withMetal;
+      }
+      const detail = await fetchJson(`${TCGDEX}/cards/${encodeURIComponent(card.cardId || String(card.id).split("::")[0])}`);
+      const [withMetal] = await withMetalVersions([
+        {
+          ...card,
+          name: detail.name || card.name,
+          number: detail.localId || card.number,
+          printedTotal: detail.set?.cardCount?.official || card.printedTotal,
+          setName: detail.set?.name || card.setName,
+          imageUrl: tcgdexImage(detail.image) || card.imageUrl,
+          source: "tcgdex",
+          ...extraFromTcgdex(detail),
+        },
+      ]);
+      return withMetal;
+    } catch {
+      const [withMetal] = await withMetalVersions([
+        {
+          ...card,
+          versions: card.versions?.length ? card.versions : [{ key: "normal||standard|", label: "Regular" }],
+        },
+      ]);
+      return withMetal;
+    }
+  }
+
+  async function chooseSuggestion(card) {
+    const number = suggestionNumber(card);
+    els.lookupName.value = card.name;
+    els.lookupNumber.value = number;
+    hideSuggestions();
+    els.lookupStatus.textContent = "Loading versions for the selected card…";
+    els.lookupStatus.className = "status";
+    const detailed = await enrichCard(card);
+    const versionCount = detailed.versions?.length || 1;
+    els.lookupStatus.textContent =
+      versionCount > 1
+        ? `${detailed.name} ${suggestionNumber(detailed)} selected. Choose the regular card or another version.`
+        : `${detailed.name} ${suggestionNumber(detailed)} selected. Add it to the collection, or look up again.`;
+    els.lookupStatus.className = "status is-ok";
+    renderResults(els.lookupResults, [detailed]);
+  }
+
+  async function updateSuggestions() {
+    const query = els.lookupName.value.trim();
+    if (query.length < SUGGEST_MIN_CHARS) {
+      hideSuggestions();
+      return;
+    }
+
+    const requestId = ++suggestRequest;
+    els.lookupSuggestions.hidden = false;
+    els.lookupName.setAttribute("aria-expanded", "true");
+    els.lookupSuggestStatus.textContent = "Looking up matching cards…";
+    els.lookupSuggestStatus.className = "status";
+    els.lookupSuggestList.innerHTML = "";
+
+    try {
+      const cards = await suggestCards(query);
+      if (requestId !== suggestRequest) return;
+      if (els.lookupName.value.trim() !== query) return;
+      renderSuggestions(cards, query);
+    } catch (error) {
+      if (requestId !== suggestRequest) return;
+      els.lookupSuggestions.hidden = false;
+      els.lookupSuggestList.innerHTML = "";
+      els.lookupSuggestStatus.textContent = error.message || "Card suggestions failed.";
+      els.lookupSuggestStatus.className = "status is-error";
+    }
+  }
+
+  function scheduleSuggestions() {
+    clearTimeout(suggestTimer);
+    suggestTimer = window.setTimeout(updateSuggestions, 220);
+  }
+
+  async function lookupCards(name, numberInput) {
+    const parsed = parsePrintedNumber(numberInput);
+    const errors = [];
+
+    try {
+      const tcgdex = await lookupWithTcgdex(name, parsed);
+      if (tcgdex.length) return withMetalVersions(tcgdex);
+    } catch (error) {
+      errors.push(error);
+    }
+
+    try {
+      const carddex = await lookupWithCarddex(name, parsed);
+      if (carddex.length) return withMetalVersions(carddex);
     } catch (error) {
       errors.push(error);
     }
@@ -255,17 +794,85 @@
     visible.forEach((card) => {
       const item = document.createElement("li");
       item.className = "card-tile";
+      item.tabIndex = 0;
+      item.dataset.id = card.id;
+      item.setAttribute("role", "button");
+      item.setAttribute("aria-label", `Show more info for ${card.name}`);
       item.innerHTML = `
         <img src="${escapeAttr(card.imageUrl)}" alt="${escapeAttr(card.name)} card" />
         <div class="card-meta">
           <h3>${escapeHtml(card.name)}</h3>
           <p>Number ${escapeHtml(displayNumber(card))}</p>
           <p>Set ${escapeHtml(card.setName)}</p>
+          ${card.versionLabel ? `<p>Version ${escapeHtml(card.versionLabel)}</p>` : ""}
+          <p>Press for more info</p>
           <button type="button" class="btn ghost remove" data-id="${escapeAttr(card.id)}">Remove card</button>
         </div>
       `;
       els.grid.appendChild(item);
     });
+  }
+
+  function closeCardDetail() {
+    els.detail.hidden = true;
+    els.detailFields.innerHTML = "";
+    els.detailStatus.textContent = "";
+  }
+
+  function detailRow(label, value) {
+    if (value === "" || value == null || (Array.isArray(value) && !value.length)) return "";
+    const text = Array.isArray(value) ? value.join(", ") : String(value);
+    return `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(text)}</dd></div>`;
+  }
+
+  function renderCardDetail(card) {
+    els.detail.hidden = false;
+    els.detailImage.src = card.imageUrl || "";
+    els.detailImage.alt = `${card.name} card`;
+    els.detailName.textContent = card.name;
+    const attacks = (card.attacks || [])
+      .map((attack) => {
+        const damage = attack.damage ? ` ${attack.damage}` : "";
+        const effect = attack.effect ? ` — ${attack.effect}` : "";
+        return `${attack.name}${damage}${effect}`;
+      })
+      .filter(Boolean);
+    els.detailFields.innerHTML = [
+      detailRow("Number", displayNumber(card)),
+      detailRow("Set", card.setName),
+      detailRow("Version", card.versionLabel || "Regular"),
+      detailRow("Quantity", card.quantity || 1),
+      detailRow("Rarity", card.rarity),
+      detailRow("Category", card.category),
+      detailRow("Stage", card.stage),
+      detailRow("HP", card.hp),
+      detailRow("Type", card.types),
+      detailRow("Retreat", card.retreat),
+      detailRow("Weakness", card.weaknesses),
+      detailRow("Illustrator", card.illustrator),
+      detailRow("Attacks", attacks),
+      detailRow("About", card.description),
+      detailRow("Added", card.addedAt ? new Date(card.addedAt).toLocaleString() : ""),
+    ].join("");
+  }
+
+  async function openCardDetail(cardId) {
+    const card = collection.find((entry) => entry.id === cardId);
+    if (!card) return;
+    renderCardDetail(card);
+    els.detailStatus.textContent = "Loading more card info…";
+    els.detailStatus.className = "status";
+    const detailed = await enrichCard(card);
+    const merged = { ...card, ...detailed, id: card.id, quantity: card.quantity, addedAt: card.addedAt };
+    const index = collection.findIndex((entry) => entry.id === card.id);
+    if (index >= 0) {
+      collection[index] = { ...collection[index], ...merged };
+      saveCollection();
+    }
+    if (!els.detail.hidden && els.detailName.textContent === card.name) {
+      renderCardDetail(merged);
+      els.detailStatus.textContent = "";
+    }
   }
 
   function escapeHtml(value) {
@@ -300,7 +907,13 @@
     showToast(`${card.name} added to the collection.`);
   }
 
-  function renderResults(container, cards, photo) {
+  function selectedVersion(item, card) {
+    const checked = item.querySelector("input[name]:checked");
+    const versions = card.versions?.length ? card.versions : [{ key: "normal||standard|", label: "Regular" }];
+    return versions.find((version) => version.key === checked?.value) || versions[0];
+  }
+
+  function renderResults(container, cards, photo, options = {}) {
     container.hidden = false;
     if (!cards.length) {
       container.innerHTML =
@@ -308,9 +921,12 @@
       return;
     }
 
+    const confirm = Boolean(options.confirm);
     const list = document.createElement("ul");
     list.className = "results-list";
-    cards.forEach((card) => {
+    cards.forEach((card, cardIndex) => {
+      const versions = card.versions?.length ? card.versions : [{ key: "normal||standard|", label: "Regular" }];
+      const group = `version-${container.id}-${cardIndex}`;
       const item = document.createElement("li");
       item.className = "result-tile";
       item.innerHTML = `
@@ -319,20 +935,59 @@
           <h3>${escapeHtml(card.name)}</h3>
           <p>Number ${escapeHtml(displayNumber(card))}</p>
           <p>Set ${escapeHtml(card.setName)}</p>
+          ${card.rarity ? `<p>Rarity ${escapeHtml(card.rarity)}</p>` : ""}
+          <div class="version-list" role="radiogroup" aria-label="Card versions">
+            ${versions
+              .map(
+                (version, index) => `
+              <label class="version-choice">
+                <input type="radio" name="${escapeAttr(group)}" value="${escapeAttr(version.key)}" ${
+                  index === 0 ? "checked" : ""
+                } />
+                ${escapeHtml(version.label)}
+              </label>`
+              )
+              .join("")}
+          </div>
         </div>
-        <button type="button" class="btn primary">Add to collection</button>
+        <div class="result-actions">
+          <button type="button" class="btn primary">${
+            confirm ? "This is the right card" : "Add to collection"
+          }</button>
+        </div>
       `;
       item.querySelector("button").addEventListener("click", () => {
-        addCard({ ...card, photoDataUrl: photo || "" });
+        const version = selectedVersion(item, card);
+        addCard({
+          ...card,
+          id: collectionId(card, version),
+          cardId: card.cardId || card.id,
+          versionKey: version.key,
+          versionLabel: version.label,
+          photoDataUrl: photo || "",
+        });
         setView("collection");
       });
       list.appendChild(item);
     });
     container.innerHTML = "";
+    if (versionsHint(cards)) {
+      const hint = document.createElement("p");
+      hint.className = "status";
+      hint.textContent = versionsHint(cards);
+      container.appendChild(hint);
+    }
     container.appendChild(list);
   }
 
-  async function runLookup(name, number, statusEl, resultsEl, photo) {
+  function versionsHint(cards) {
+    const hasChoice = cards.some((card) => (card.versions || []).length > 1);
+    return hasChoice
+      ? "Choose the regular card or another version, including special versions when the card data has them."
+      : "";
+  }
+
+  async function runLookup(name, number, statusEl, resultsEl, photo, options = {}) {
     const trimmedName = name.trim();
     const trimmedNumber = number.trim();
     if (!trimmedName || !trimmedNumber) {
@@ -353,11 +1008,11 @@
       const cards = await lookupCards(trimmedName, trimmedNumber);
       if (statusEl) {
         statusEl.textContent = cards.length
-          ? `${cards.length} matching ${cards.length === 1 ? "card" : "cards"} found.`
+          ? `${cards.length} matching ${cards.length === 1 ? "card" : "cards"} found. Choose the regular card or another version when more than one is listed.`
           : "";
         statusEl.className = cards.length ? "status is-ok" : "status";
       }
-      renderResults(resultsEl, cards, photo);
+      renderResults(resultsEl, cards, photo, options);
     } catch (error) {
       if (statusEl) {
         statusEl.textContent = error.message || "Card lookup failed.";
@@ -500,6 +1155,74 @@
     return /^[A-Za-z][A-Za-z .'\-]{2,30}$/.test(name) && !/\d/.test(name);
   }
 
+  function loadImage(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = reject;
+      image.src = dataUrl;
+    });
+  }
+
+  async function findCardRegion(dataUrl) {
+    try {
+      const image = await loadImage(dataUrl);
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let minX = canvas.width;
+      let minY = canvas.height;
+      let maxX = 0;
+      let maxY = 0;
+      for (let y = 0; y < canvas.height; y += 2) {
+        for (let x = 0; x < canvas.width; x += 2) {
+          const index = (y * canvas.width + x) * 4;
+          if (pixels[index] + pixels[index + 1] + pixels[index + 2] > 90) {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX - minX < canvas.width * 0.2 || maxY - minY < canvas.height * 0.2) {
+        return { x: 0, y: 0, w: 1, h: 1 };
+      }
+      const padX = Math.round((maxX - minX) * 0.02);
+      const padY = Math.round((maxY - minY) * 0.02);
+      minX = Math.max(0, minX - padX);
+      minY = Math.max(0, minY - padY);
+      maxX = Math.min(canvas.width - 1, maxX + padX);
+      maxY = Math.min(canvas.height - 1, maxY + padY);
+      return {
+        x: minX / canvas.width,
+        y: minY / canvas.height,
+        w: (maxX - minX) / canvas.width,
+        h: (maxY - minY) / canvas.height,
+      };
+    } catch {
+      return { x: 0, y: 0, w: 1, h: 1 };
+    }
+  }
+
+  function regionInside(card, local) {
+    return {
+      x: card.x + card.w * local.x,
+      y: card.y + card.h * local.y,
+      w: card.w * local.w,
+      h: card.h * local.h,
+    };
+  }
+
+  async function recognizeRegion(dataUrl, region) {
+    const cropped = await cropDataUrl(dataUrl, region);
+    const result = await window.Tesseract.recognize(cropped, "eng");
+    return parseOcrText(result?.data?.text || "");
+  }
+
   async function identifyCapture(dataUrl) {
     els.identifyNote.textContent = "Reading the name and number from the photo…";
     els.cameraName.value = "";
@@ -512,19 +1235,30 @@
     }
 
     try {
+      const card = await findCardRegion(dataUrl);
       const full = await window.Tesseract.recognize(dataUrl, "eng");
       const parsed = parseOcrText(full?.data?.text || "");
 
+      const nameCrops = [
+        regionInside(card, { x: 0.12, y: 0.02, w: 0.62, h: 0.12 }),
+        regionInside(card, { x: 0.08, y: 0.0, w: 0.7, h: 0.16 }),
+      ];
+      for (const region of nameCrops) {
+        const topParsed = await recognizeRegion(dataUrl, region);
+        if (looksLikeCardName(topParsed.name)) {
+          parsed.name = topParsed.name;
+          break;
+        }
+      }
+
       if (!parsed.number) {
         const numberCrops = [
+          regionInside(card, { x: 0.08, y: 0.86, w: 0.5, h: 0.12 }),
+          regionInside(card, { x: 0.18, y: 0.7, w: 0.64, h: 0.28 }),
           { x: 0.22, y: 0.68, w: 0.56, h: 0.3 },
-          { x: 0.08, y: 0.74, w: 0.84, h: 0.26 },
-          { x: 0.15, y: 0.5, w: 0.7, h: 0.5 },
         ];
         for (const region of numberCrops) {
-          const cropped = await cropDataUrl(dataUrl, region);
-          const cropResult = await window.Tesseract.recognize(cropped, "eng");
-          const cropParsed = parseOcrText(cropResult?.data?.text || "");
+          const cropParsed = await recognizeRegion(dataUrl, region);
           if (cropParsed.number) {
             parsed.number = cropParsed.number;
             break;
@@ -532,27 +1266,27 @@
         }
       }
 
-      if (!looksLikeCardName(parsed.name)) {
-        const topBand = await cropDataUrl(dataUrl, { x: 0.15, y: 0.0, w: 0.7, h: 0.28 });
-        const top = await window.Tesseract.recognize(topBand, "eng");
-        const topParsed = parseOcrText(top?.data?.text || "");
-        if (looksLikeCardName(topParsed.name)) parsed.name = topParsed.name;
-      }
-
       els.cameraName.value = looksLikeCardName(parsed.name) ? parsed.name : "";
       els.cameraNumber.value = parsed.number;
 
       if (looksLikeCardName(parsed.name) && parsed.number) {
         els.identifyNote.textContent =
-          "A name and number were read from the photo. Confirm them, then look up the official card.";
-        await runLookup(parsed.name, parsed.number, null, els.cameraResults, dataUrl);
+          "The name and number were read from the photo. Searching for the card…";
+        await runLookup(parsed.name, parsed.number, null, els.cameraResults, dataUrl, { confirm: true });
+        if (!els.cameraResults.hidden && els.cameraResults.querySelector(".result-tile")) {
+          els.identifyNote.textContent =
+            "Confirm this is the right card, choose a version if more than one is listed, or retake the picture.";
+        } else {
+          els.identifyNote.textContent =
+            "The photo was read, but no matching card was found. Correct the name and number, search again, or retake the picture.";
+        }
       } else {
         els.identifyNote.textContent =
-          "Automatic identification was unreliable. Check the photo and confirm the card by name and number before saving.";
+          "Automatic identification was unreliable. Correct the name and number, search again, or retake the picture.";
       }
     } catch {
       els.identifyNote.textContent =
-        "Automatic identification was unreliable. Check the photo and confirm the card by name and number before saving.";
+        "Automatic identification was unreliable. Correct the name and number, search again, or retake the picture.";
     }
   }
 
@@ -585,21 +1319,70 @@
 
   els.grid.addEventListener("click", (event) => {
     const button = event.target.closest(".remove");
-    if (!button) return;
-    collection = collection.filter((card) => card.id !== button.dataset.id);
-    saveCollection();
-    renderCollection();
-    showToast("Card removed from the collection.");
+    if (button) {
+      collection = collection.filter((card) => card.id !== button.dataset.id);
+      saveCollection();
+      renderCollection();
+      showToast("Card removed from the collection.");
+      return;
+    }
+    const tile = event.target.closest(".card-tile");
+    if (tile) openCardDetail(tile.dataset.id);
+  });
+
+  els.grid.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const tile = event.target.closest(".card-tile");
+    if (!tile || event.target.closest(".remove")) return;
+    event.preventDefault();
+    openCardDetail(tile.dataset.id);
+  });
+
+  els.detailClose.addEventListener("click", closeCardDetail);
+  els.detail.addEventListener("click", (event) => {
+    if (event.target === els.detail) closeCardDetail();
+  });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !els.detail.hidden) closeCardDetail();
   });
 
   els.lookupForm.addEventListener("submit", (event) => {
     event.preventDefault();
+    hideSuggestions();
     runLookup(els.lookupName.value, els.lookupNumber.value, els.lookupStatus, els.lookupResults);
+  });
+
+  els.lookupName.addEventListener("input", scheduleSuggestions);
+
+  els.lookupName.addEventListener("keydown", (event) => {
+    if (els.lookupSuggestions.hidden) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveSuggestion(activeSuggestion + 1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveSuggestion(activeSuggestion <= 0 ? suggestions.length - 1 : activeSuggestion - 1);
+    } else if (event.key === "Enter" && activeSuggestion >= 0 && suggestions[activeSuggestion]) {
+      event.preventDefault();
+      chooseSuggestion(suggestions[activeSuggestion]);
+    } else if (event.key === "Escape") {
+      hideSuggestions();
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    if (els.lookupSuggestions.hidden) return;
+    if (event.target.closest("#view-lookup .name-field") || event.target.closest("#lookup-suggestions")) {
+      return;
+    }
+    hideSuggestions();
   });
 
   els.cameraForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    runLookup(els.cameraName.value, els.cameraNumber.value, null, els.cameraResults, capturedPhoto);
+    runLookup(els.cameraName.value, els.cameraNumber.value, null, els.cameraResults, capturedPhoto, {
+      confirm: true,
+    });
   });
 
   els.startBtn.addEventListener("click", startCamera);
