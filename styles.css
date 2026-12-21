@@ -409,9 +409,16 @@ input:focus {
   padding: 10px;
 }
 
-.result-tile img {
+.result-tile img,
+.result-placeholder {
   width: 92px;
   border-radius: 8px;
+}
+
+.result-placeholder {
+  display: block;
+  aspect-ratio: 63 / 88;
+  background: #efe2c8;
 }
 
 .version-list {
@@ -569,7 +576,8 @@ input:focus {
     padding: 16px;
   }
 
-  .result-tile img {
+  .result-tile img,
+  .result-placeholder {
     width: 100%;
   }
 }

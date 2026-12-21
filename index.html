@@ -20,8 +20,8 @@
           <p class="eyebrow">Pokémon card collector</p>
           <h1>Card Binder</h1>
           <p class="lede">
-            Add a card with the computer camera, or by the name and number printed on the card.
-            Your collection stays in this browser.
+            Add a card with the computer camera, or by the name printed on the card.
+            The number is optional. Your collection stays in this browser.
           </p>
         </div>
         <p class="count" id="collection-count">0 cards</p>
@@ -120,8 +120,9 @@
             <h2>Add by name and number</h2>
             <p class="hint">
               Start typing a card name to see matching cards with pictures and numbers.
-              Choose a proposal to fill the name and number, or enter them yourself, for example
-              Pikachu and 025/165. After a search, choose every listed version, such as Holo,
+              Choose a proposal to fill the name and number, enter the printed name and number,
+              or search by name alone. A name-only search lists every matching card with its
+              number, picture, and set. After a search, choose every listed version, such as Holo,
               Jumbo, or Metal when those exist.
             </p>
             <form id="lookup-form" class="lookup-form">
@@ -146,9 +147,8 @@
                   id="lookup-number"
                   name="number"
                   type="text"
-                  placeholder="025/165"
+                  placeholder="Optional, e.g. 025/165"
                   autocomplete="off"
-                  required
                 />
               </label>
               <button type="submit" class="btn primary">Look up card</button>

@@ -383,87 +383,140 @@
     return response.json();
   }
 
+  async function mapPool(items, limit, mapper) {
+    const results = new Array(items.length);
+    let next = 0;
+    async function worker() {
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        results[index] = await mapper(items[index], index);
+      }
+    }
+    const workers = Array.from({ length: Math.min(limit, items.length) }, () => worker());
+    await Promise.all(workers);
+    return results;
+  }
+
+  function sortLookupResults(cards, name) {
+    const query = String(name || "").trim().toLowerCase();
+    return [...cards].sort((a, b) => {
+      const aExact = String(a.name || "").toLowerCase() === query ? 0 : 1;
+      const bExact = String(b.name || "").toLowerCase() === query ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      return (
+        String(a.name || "").localeCompare(String(b.name || "")) ||
+        String(a.setName || "").localeCompare(String(b.setName || "")) ||
+        String(a.number || "").localeCompare(String(b.number || ""), undefined, { numeric: true })
+      );
+    });
+  }
+
+  async function tcgdexCardFromList(card) {
+    try {
+      const detail = await fetchJson(`${TCGDEX}/cards/${encodeURIComponent(card.id)}`);
+      return {
+        id: detail.id,
+        cardId: detail.id,
+        name: detail.name,
+        number: detail.localId || card.localId,
+        printedTotal: detail.set?.cardCount?.official || null,
+        setName: detail.set?.name || "Unknown set",
+        setId: detail.set?.id || "",
+        imageUrl: tcgdexImage(detail.image || card.image),
+        source: "tcgdex",
+        ...extraFromTcgdex(detail),
+      };
+    } catch {
+      return {
+        id: card.id,
+        cardId: card.id,
+        name: card.name,
+        number: card.localId,
+        printedTotal: null,
+        setName: "Unknown set",
+        setId: "",
+        imageUrl: tcgdexImage(card.image),
+        source: "tcgdex",
+        versions: [{ key: "normal||standard|", label: "Regular" }],
+      };
+    }
+  }
+
+  function carddexCardFromRow(card) {
+    return {
+      id: card.id,
+      cardId: card.id,
+      name: card.name,
+      number: card.number,
+      printedTotal: card.set?.printedTotal || null,
+      setName: card.set?.name || "Unknown set",
+      setId: card.set?.id || "",
+      imageUrl: card.images?.large || card.images?.small || "",
+      source: "carddex",
+      ...extraFromCarddex(card),
+    };
+  }
+
   async function lookupWithTcgdex(name, parsed) {
     const list = await fetchJson(`${TCGDEX}/cards?name=${encodeURIComponent(name)}`);
     if (!Array.isArray(list)) return [];
 
-    const candidates = list.filter(
-      (card) =>
-        namesMatch(card.name, name) &&
-        normalizeLocalId(card.localId) === normalizeLocalId(parsed.localId)
-    );
+    const nameOnly = !parsed.localId;
+    const candidates = list.filter((card) => {
+      if (!namesMatch(card.name, name)) return false;
+      if (nameOnly) return true;
+      return normalizeLocalId(card.localId) === normalizeLocalId(parsed.localId);
+    });
 
-    const detailed = await Promise.all(
-      candidates.slice(0, 24).map(async (card) => {
-        try {
-          const detail = await fetchJson(`${TCGDEX}/cards/${encodeURIComponent(card.id)}`);
-          return {
-            id: detail.id,
-            cardId: detail.id,
-            name: detail.name,
-            number: detail.localId || card.localId,
-            printedTotal: detail.set?.cardCount?.official || null,
-            setName: detail.set?.name || "Unknown set",
-            setId: detail.set?.id || "",
-            imageUrl: tcgdexImage(detail.image || card.image),
-            source: "tcgdex",
-            ...extraFromTcgdex(detail),
-          };
-        } catch {
-          return {
-            id: card.id,
-            cardId: card.id,
-            name: card.name,
-            number: card.localId,
-            printedTotal: null,
-            setName: "Unknown set",
-            setId: "",
-            imageUrl: tcgdexImage(card.image),
-            source: "tcgdex",
-            versions: [{ key: "normal||standard|", label: "Regular" }],
-          };
-        }
-      })
-    );
+    const limited = nameOnly ? candidates : candidates.slice(0, 24);
+    const detailed = await mapPool(limited, nameOnly ? 10 : 8, tcgdexCardFromList);
 
     if (parsed.printedTotal) {
       const bySetSize = detailed.filter((card) => card.printedTotal === parsed.printedTotal);
-      if (bySetSize.length) return bySetSize;
+      if (bySetSize.length) return sortLookupResults(bySetSize, name);
     }
-    return detailed;
+    return sortLookupResults(detailed, name);
+  }
+
+  async function fetchCarddexPages(query, pageSize) {
+    const rows = [];
+    let page = 1;
+    let totalCount = Infinity;
+    while (rows.length < totalCount && page <= 20) {
+      const payload = await fetchJson(
+        `${CARDDEX}/cards?q=${encodeURIComponent(query)}&pageSize=${pageSize}&page=${page}`
+      );
+      const batch = Array.isArray(payload.data) ? payload.data : [];
+      rows.push(...batch);
+      totalCount = Number(payload.totalCount);
+      if (!Number.isFinite(totalCount)) totalCount = rows.length;
+      if (!batch.length) break;
+      page += 1;
+    }
+    return rows;
   }
 
   async function lookupWithCarddex(name, parsed) {
-    const numberValue = String(parsed.localId).replace(/^0+(?=\d)/, "");
-    const query = `name:"${name.replace(/"/g, "")}" number:${numberValue}`;
-    const payload = await fetchJson(
-      `${CARDDEX}/cards?q=${encodeURIComponent(query)}&pageSize=40`
-    );
-    const rows = Array.isArray(payload.data) ? payload.data : [];
+    const nameOnly = !parsed.localId;
+    const safeName = name.replace(/"/g, "");
+    const query = nameOnly
+      ? `name:"${safeName}"`
+      : `name:"${safeName}" number:${String(parsed.localId).replace(/^0+(?=\d)/, "")}`;
+    const rows = await fetchCarddexPages(query, nameOnly ? 250 : 40);
     const mapped = rows
-      .filter(
-        (card) =>
-          namesMatch(card.name, name) &&
-          normalizeLocalId(card.number) === normalizeLocalId(parsed.localId)
-      )
-      .map((card) => ({
-        id: card.id,
-        cardId: card.id,
-        name: card.name,
-        number: card.number,
-        printedTotal: card.set?.printedTotal || null,
-        setName: card.set?.name || "Unknown set",
-        setId: card.set?.id || "",
-        imageUrl: card.images?.large || card.images?.small || "",
-        source: "carddex",
-        ...extraFromCarddex(card),
-      }));
+      .filter((card) => {
+        if (!namesMatch(card.name, name)) return false;
+        if (nameOnly) return true;
+        return normalizeLocalId(card.number) === normalizeLocalId(parsed.localId);
+      })
+      .map(carddexCardFromRow);
 
     if (parsed.printedTotal) {
       const bySetSize = mapped.filter((card) => card.printedTotal === parsed.printedTotal);
-      if (bySetSize.length) return bySetSize;
+      if (bySetSize.length) return sortLookupResults(bySetSize, name);
     }
-    return mapped;
+    return sortLookupResults(mapped, name);
   }
 
   function suggestionNumber(card) {
@@ -735,13 +788,37 @@
     suggestTimer = window.setTimeout(updateSuggestions, 220);
   }
 
+  async function fillMissingImages(cards, name, parsed) {
+    if (!cards.some((card) => !card.imageUrl)) return cards;
+    try {
+      const extras = await lookupWithCarddex(name, parsed);
+      return cards.map((card) => {
+        if (card.imageUrl) return card;
+        const match = extras.find(
+          (other) =>
+            String(other.name || "").toLowerCase() === String(card.name || "").toLowerCase() &&
+            normalizeLocalId(other.number) === normalizeLocalId(card.number) &&
+            (!card.printedTotal ||
+              !other.printedTotal ||
+              Number(card.printedTotal) === Number(other.printedTotal))
+        );
+        return match?.imageUrl ? { ...card, imageUrl: match.imageUrl } : card;
+      });
+    } catch {
+      return cards;
+    }
+  }
+
   async function lookupCards(name, numberInput) {
     const parsed = parsePrintedNumber(numberInput);
     const errors = [];
 
     try {
       const tcgdex = await lookupWithTcgdex(name, parsed);
-      if (tcgdex.length) return withMetalVersions(tcgdex);
+      if (tcgdex.length) {
+        const withImages = parsed.localId ? tcgdex : await fillMissingImages(tcgdex, name, parsed);
+        return withMetalVersions(withImages);
+      }
     } catch (error) {
       errors.push(error);
     }
@@ -916,8 +993,10 @@
   function renderResults(container, cards, photo, options = {}) {
     container.hidden = false;
     if (!cards.length) {
-      container.innerHTML =
-        '<p class="status is-error">No card matched that name and number. Check the printing and try again.</p>';
+      const emptyMessage = options.nameOnly
+        ? "No card matched that name. Check the spelling and try again."
+        : "No card matched that name and number. Check the printing and try again.";
+      container.innerHTML = `<p class="status is-error">${emptyMessage}</p>`;
       return;
     }
 
@@ -930,7 +1009,11 @@
       const item = document.createElement("li");
       item.className = "result-tile";
       item.innerHTML = `
-        <img src="${escapeAttr(card.imageUrl)}" alt="${escapeAttr(card.name)} official card image" />
+        ${
+          card.imageUrl
+            ? `<img src="${escapeAttr(card.imageUrl)}" alt="${escapeAttr(card.name)} official card image" />`
+            : `<span class="result-placeholder" aria-hidden="true"></span>`
+        }
         <div class="result-meta">
           <h3>${escapeHtml(card.name)}</h3>
           <p>Number ${escapeHtml(displayNumber(card))}</p>
@@ -990,16 +1073,19 @@
   async function runLookup(name, number, statusEl, resultsEl, photo, options = {}) {
     const trimmedName = name.trim();
     const trimmedNumber = number.trim();
-    if (!trimmedName || !trimmedNumber) {
+    const nameOnly = Boolean(options.allowNameOnly) && !trimmedNumber;
+    if (!trimmedName || (!trimmedNumber && !nameOnly)) {
       if (statusEl) {
-        statusEl.textContent = "Enter both the name and the number printed on the card.";
+        statusEl.textContent = options.allowNameOnly
+          ? "Enter the card name. The number is optional."
+          : "Enter both the name and the number printed on the card.";
         statusEl.className = "status is-error";
       }
       return;
     }
 
     if (statusEl) {
-      statusEl.textContent = "Looking up the card…";
+      statusEl.textContent = nameOnly ? "Looking up matching cards…" : "Looking up the card…";
       statusEl.className = "status";
     }
     resultsEl.hidden = true;
@@ -1007,12 +1093,20 @@
     try {
       const cards = await lookupCards(trimmedName, trimmedNumber);
       if (statusEl) {
-        statusEl.textContent = cards.length
-          ? `${cards.length} matching ${cards.length === 1 ? "card" : "cards"} found. Choose the regular card or another version when more than one is listed.`
-          : "";
+        if (!cards.length) {
+          statusEl.textContent = "";
+        } else if (nameOnly) {
+          statusEl.textContent = `${cards.length} matching ${
+            cards.length === 1 ? "card" : "cards"
+          } found. Choose a card by its number, picture, and set, then choose a version if more than one is listed.`;
+        } else {
+          statusEl.textContent = `${cards.length} matching ${
+            cards.length === 1 ? "card" : "cards"
+          } found. Choose the regular card or another version when more than one is listed.`;
+        }
         statusEl.className = cards.length ? "status is-ok" : "status";
       }
-      renderResults(resultsEl, cards, photo, options);
+      renderResults(resultsEl, cards, photo, { ...options, nameOnly });
     } catch (error) {
       if (statusEl) {
         statusEl.textContent = error.message || "Card lookup failed.";
@@ -1349,7 +1443,9 @@
   els.lookupForm.addEventListener("submit", (event) => {
     event.preventDefault();
     hideSuggestions();
-    runLookup(els.lookupName.value, els.lookupNumber.value, els.lookupStatus, els.lookupResults);
+    runLookup(els.lookupName.value, els.lookupNumber.value, els.lookupStatus, els.lookupResults, "", {
+      allowNameOnly: true,
+    });
   });
 
   els.lookupName.addEventListener("input", scheduleSuggestions);
